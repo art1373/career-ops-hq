@@ -91,6 +91,7 @@ import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
+import { isUnreadableVerdict } from './liveness-core.mjs';
 import { robotsAllows } from './robots-check.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
@@ -1520,6 +1521,10 @@ function visaRefusalPhrases() {
     ),
     // "you must be able to work without requiring visa sponsorship"
     ...cross(['without requiring', 'without needing', 'without the need for'], anySponsorship),
+    // "Ability to legally work in the US without need for Visa Sponsorship".
+    // Only as a US work requirement: "we welcome candidates who can work
+    // without need for sponsorship" can sit in a posting that sponsors.
+    ...cross(['work in the us without need for', 'work in the united states without need for'], anySponsorship),
     // "You must be work authorized in the United States without the need for
     // new visa sponsorship". Only in this measured framing, because "we
     // welcome candidates who can work without the need for new visa
@@ -1552,6 +1557,12 @@ function visaRefusalPhrases() {
     'not currently sponsor',
     'not currently able to sponsor',
     'not in a position to sponsor',
+    // "WSI will not now or in the future commence an immigration case or
+    // "sponsor" an individual for this position (for example, H-1B ...)".
+    // The quotes split "not sponsor", and the H-1B example is a positive, so
+    // strict mode kept every one of these postings.
+    'not commence an immigration case',
+    'not now or in the future commence an immigration case',
   ];
 }
 
@@ -5123,7 +5134,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         // with a precise status, dedup-blocking them on subsequent scans.
         invalid.push({ ...offer, code, reason });
         console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
-      } else if (result === 'uncertain' && (code === 'no_apply_control' || code === 'insufficient_content')) {
+      } else if (result === 'uncertain' && (code === 'no_apply_control' || isUnreadableVerdict({ code }))) {
         // Page loaded but classifier could not find an Apply control (or too
         // little text to hold one: insufficient_content). Drop from
         // pipeline and record in scan-history for visibility only: the row does
