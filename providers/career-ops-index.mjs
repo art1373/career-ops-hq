@@ -23,6 +23,8 @@ import { employmentTypeField } from './_employment-type.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 import { countryName } from './_country.mjs';
 import { isOwnDomainHost } from '../lib/ats-board-url.mjs';
+import { isAggregatorUrl } from '../url-key.mjs';
+import { cityFromSlug } from './successfactors.mjs';
 
 export const INDEX_PROVIDER_ID = 'career-ops-index';
 /**
@@ -214,19 +216,44 @@ export function parseSearchResponse(json) {
 // .co...) or handed out free, and .eu, which is many.
 const NO_COUNTRY_TLDS = new Set(['ac', 'ag', 'ai', 'am', 'bz', 'cc', 'cf', 'co', 'cx', 'eu', 'fm', 'ga', 'gd', 'gg', 'gq', 'im', 'io', 'la', 'ly', 'me', 'ml', 'ms', 'nu', 'sc', 'sh', 'so', 'tk', 'to', 'tv', 'vc', 'ws']);
 
+// A SuccessFactors posting on the employer's own site: /job/{City-Title-code}/{id}/.
+// Boards use the same path without the city (builtin.com/job/{title}/{id}), and so
+// does the /{id}-{locale} form, where text before the title is part of the title.
+const SF_POSTING_PATH = /\/job\/[^/]+\/\d+\/?$/;
+// The slug is third-party text that ends up in pipeline.md: longer than a place name, it is not used.
+const MAX_CITY_WORDS = 5;
+const MAX_CITY_LENGTH = 60;
+
+/**
+ * The city a SuccessFactors posting URL starts with, or ''.
+ * @param {string} url
+ * @param {string} title
+ */
+function cityFromPostingUrl(url, title) {
+  let parsed;
+  try { parsed = new URL(url); } catch { return ''; }
+  if (!SF_POSTING_PATH.test(parsed.pathname) || !isOwnDomainHost(parsed.hostname.toLowerCase()) || isAggregatorUrl(url)) return '';
+  const city = cityFromSlug(parsed.pathname, title);
+  if (city.length > MAX_CITY_LENGTH || city.split(' ').length > MAX_CITY_WORDS) return '';
+  return /\p{L}/u.test(city) ? city : '';
+}
+
 /**
  * Where a card with no place most likely is, as a note on the offer's line
- * only: never its place, and never a reason to drop it. The country of the
- * employer's headquarters when the card states it (hq_country, ISO 3166-1
- * alpha-2), else the country of the career site's domain
- * (careers.nus.edu.sg -> Singapore). A board on its vendor's domain
- * (acme.jobs.personio.de, acme.breezy.hr) says where the vendor is, not the
- * employer. {} when nothing says anything.
+ * only: never its place, and never a reason to drop it. The city at the start
+ * of a SuccessFactors posting URL, which is about the role and not the
+ * employer. Else the country of the employer's headquarters when the card
+ * states it (hq_country, ISO 3166-1 alpha-2). Else the country of the career
+ * site's domain (careers.nus.edu.sg -> Singapore). A board on its vendor's
+ * domain (acme.jobs.personio.de, acme.breezy.hr) says where the vendor is, not
+ * the employer. {} when nothing says anything.
  * @param {any} card
  * @param {string} url
- * @returns {{ placeHint?: string, placeHintFrom?: 'hq' | 'site' }}
+ * @returns {{ placeHint?: string, placeHintFrom?: 'url' | 'hq' | 'site' }}
  */
 export function placeHintField(card, url) {
+  const city = cityFromPostingUrl(url, text(card?.title));
+  if (city) return { placeHint: city, placeHintFrom: 'url' };
   const hq = countryName(text(card?.hq_country));
   if (hq) return { placeHint: hq, placeHintFrom: 'hq' };
   let host = '';
@@ -433,6 +460,10 @@ export default {
     const resumeList = Array.isArray(entry.indexResume) ? entry.indexResume : [];
     /** @type {{ done: boolean, cursor: string | null }[]} */
     const progress = searches.map((_, i) => ({ done: false, cursor: resumeList[i]?.cursor ?? null }));
+    // The searches a first page came back for: a read that stopped early has
+    // answered only a leading run of the plan, and the rotation goes on from
+    // the first one it did not answer (#10440).
+    const answered = new Set();
     /** @type {{ search: Record<string, unknown>, cursor: string | null, i: number, resumed: boolean }[]} */
     let open = searches.map((search, i) => ({ search, cursor: resumeList[i]?.cursor ?? null, i, resumed: Boolean(resumeList[i]?.cursor) }));
     outer:
@@ -485,6 +516,7 @@ export default {
           }
         }
         walk.resumed = false;
+        answered.add(walk.i);
         if (parsed.builtAt && (builtAt === null || parsed.builtAt < builtAt)) builtAt = parsed.builtAt;
         for (const card of parsed.results) {
           const job = cardToJob(card);
@@ -503,7 +535,9 @@ export default {
       open = next;
     }
     // Read by scan.mjs; not part of the job list.
-    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, ...(retryAfter != null ? { retryAfter } : {}), requests, sent: sent.size, searches: progress }, enumerable: false });
+    let answeredCount = 0;
+    while (answeredCount < searches.length && answered.has(answeredCount)) answeredCount += 1;
+    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, ...(retryAfter != null ? { retryAfter } : {}), requests, sent: sent.size, answered: answeredCount, searches: progress }, enumerable: false });
     return jobs;
   },
 };

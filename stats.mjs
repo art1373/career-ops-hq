@@ -41,7 +41,7 @@ const SCAN_RUNS_FILE = join(DATA_ROOT, 'data', 'scan-runs.tsv');
 const PORTALS_FILE = join(DATA_ROOT, 'portals.yml');
 const PORTAL_HEALTH_FILE = join(DATA_ROOT, 'data', 'portal-health.tsv');
 
-const CANONICAL_STATUSES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP'];
+const CANONICAL_STATUSES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Timeout', 'Offline', 'Discarded', 'SKIP'];
 
 // In-flight applications, shared with the web Analytics and Go dashboard
 // ActiveApps: an evaluated-but-never-sent row is a candidate, not an
@@ -52,7 +52,7 @@ const ACTIVE_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Intervie
 // Rows that count toward avgScoreApplied — jobs the user actually pursued.
 // Plain avgScore mixes in SKIP/Discarded and understates real fit. Hired is
 // the fullest pursuit of all, so it belongs here.
-const PURSUED_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
+const PURSUED_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Timeout', 'Offline']);
 
 const round1 = (n) => Math.round(n * 10) / 10;
 const pct = (part, total) => (total > 0 ? round1((part / total) * 100) : 0);
@@ -76,7 +76,10 @@ function canonicalStatus(raw) {
  */
 export function computeTrackerStats(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines);
+  // set-status.mjs and dedup-tracker.mjs accept an indented or tab-separated
+  // header above ordinary pipe rows; without it the legacy fixed layout reads
+  // a reordered Status/Score pair from the wrong cells.
+  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
   const byStatus = Object.fromEntries(CANONICAL_STATUSES.map((s) => [s, 0]));
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
@@ -114,7 +117,7 @@ export function computeTrackerStats(content) {
 /** Map of tracker number → canonical status (for follow-up compliance). */
 export function trackerStatusByNum(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
   const byNum = new Map();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
@@ -169,7 +172,7 @@ export function computeColdAppNums(trackerContent, followupsContent) {
  */
 export function computeFunnel(byStatus) {
   const n = (k) => byStatus[k] || 0;
-  const everApplied = n('Applied') + n('Responded') + n('Assessment') + n('Interview') + n('Offer') + n('Hired') + n('Rejected');
+  const everApplied = n('Applied') + n('Timeout') + n('Offline') + n('Responded') + n('Assessment') + n('Interview') + n('Offer') + n('Hired') + n('Rejected');
   const everResponded = n('Responded') + n('Assessment') + n('Interview') + n('Offer') + n('Hired') + n('Rejected');
   const everInterview = n('Interview') + n('Offer') + n('Hired');
   const everOffer = n('Offer') + n('Hired');

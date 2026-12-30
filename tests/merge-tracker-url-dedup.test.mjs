@@ -389,6 +389,17 @@ function assertMerged(rows, why) {
     `${why}: merged row must carry the addition's report link 2-acme.md, got ${cells[8]}`);
 }
 
+ok('two Jobspresso listings stay TWO rows; one listing stays ONE row', () => {
+  // A Jobspresso listing is /job/{slug}/. Two listings at one title differ only
+  // in the slug, so without that identity a fuzzy title match folds them.
+  assert.equal(mergeTwoWithUrls(
+    'https://jobspresso.co/job/director-of-marketing-acme/',
+    'https://jobspresso.co/job/director-of-marketing-acme-2/').length, 2, 'two slugs are two listings');
+  assertMerged(mergeTwoWithUrls(
+    'https://jobspresso.co/job/director-of-marketing-acme-2/',
+    'https://www.jobspresso.co/job/director-of-marketing-acme-2'), 'same slug');
+});
+
 ok('aggregator vs aggregator: one requisition, two boards, stays ONE row', () => {
   const rows = mergeTwoWithUrls(
     'https://www.linkedin.com/jobs/view/4001',
@@ -442,6 +453,35 @@ ok('one Greenhouse posting on boards. and job-boards.greenhouse.io stays ONE row
     'https://boards.greenhouse.io/acme/jobs/7001',
     'https://job-boards.greenhouse.io/acme/jobs/7001');
   assertMerged(rows, 'one Greenhouse id on its old and current board host');
+});
+
+ok('one posting with and without a channel param stays ONE row', () => {
+  const WD = 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Director-of-Marketing_R7001';
+  assertMerged(mergeTwoWithUrls(WD, `${WD}?source=LinkedIn`), 'a Workday posting with ?source=LinkedIn');
+  const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  assertMerged(mergeTwoWithUrls(LV, `${LV}?lever-source%5B%5D=LinkedIn`), 'a Lever posting with lever-source[]');
+  const IC = 'https://careers-acme.icims.com/jobs/7001/director-of-marketing/job';
+  assertMerged(mergeTwoWithUrls(IC, `${IC}?in_iframe=1`), 'an iCIMS posting with ?in_iframe=1');
+  const AB = 'https://jobs.ashbyhq.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  assertMerged(mergeTwoWithUrls(AB, `${AB}?utm_source=x&source=LinkedIn`), 'an Ashby posting with a source param');
+  assert.equal(mergeTwoWithUrls(WD, `${WD.replace('R7001', 'R7002')}?source=LinkedIn`).length, 2,
+    'another Workday requisition with a channel param is still a second row');
+});
+
+ok('a re-evaluation of the same report updates the row across a channel param', () => {
+  const env = makeEnv();
+  try {
+    const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+    writeTracker(env, [
+      `| 1 | 2026-06-01 | Acme | Director of Marketing | 4.0/5 | Applied | ❌ | [1](reports/1-acme.md) | n | ${LV} |`,
+    ]);
+    addTsv(env, '1-acme.tsv', ['1', '2026-06-03', 'Acme', 'Director of Marketing', 'Evaluated', '4.1/5', '❌',
+      '[1](reports/1-acme.md)', 're-eval', `${LV}?lever-source=LinkedIn`]);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 1, `expected the row to be UPDATED through the report number, got ${rows.length} rows`);
+    assert.ok(rows[0].includes('4.1/5'), 're-eval score written through');
+  } finally { cleanup(env); }
 });
 
 ok('a re-evaluation of the same report updates the row across two spellings of one posting', () => {
@@ -987,6 +1027,57 @@ ok('#9097: two SPA postings on one host root with different roles stay two rows'
     assert.equal(roleCell(applied), 'Director of Platform Engineering', 'the Applied row keeps its role');
     assert.equal(statusCell(applied), 'Applied', 'the Applied row keeps its status');
     assert.equal(reportCell(applied), '[1](reports/1-acme-2026-06-01.md)', 'the Applied row keeps its report link');
+  } finally { cleanup(env); }
+});
+
+ok('two SPA postings named in the query of a #/jobs/ route stay two rows', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Director of Platform Engineering | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#/jobs/detail?id=101 |',
+    ]);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-25', 'Acme', 'Senior Data Scientist', 'Evaluated', '3.6/5', '❌',
+      '[2](reports/2-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/#/jobs/detail?id=202']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+    assert.equal(roleCell(rowNumbered(rows, 1)), 'Director of Platform Engineering', 'the Applied row keeps its role');
+    assert.equal(reportCell(rowNumbered(rows, 1)), '[1](reports/1-acme-2026-06-01.md)', 'the Applied row keeps its report link');
+  } finally { cleanup(env); }
+});
+
+// The second link is another spelling of the first, not another posting.
+for (const link of ['#/jobs/detail?id=101&team=a(b)', '#!/job/%64etail/?team=a%28b%29&utm_source=x&id=101']) {
+  ok(`the same #/jobs/ link with its id in the query updates its own row under a new title (${link})`, () => {
+    const env = makeEnv();
+    try {
+      writeTracker(env, [
+        '| 1 | 2026-06-01 | Acme | Director of Platform Engineering | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#/jobs/detail?id=101&team=a(b) |',
+        '| 2 | 2026-06-02 | Acme | Senior Data Scientist | 4.0/5 | Evaluated | ✅ | [2](reports/2-acme-2026-06-02.md) | n |  |',
+      ]);
+      addTsv(env, '3-acme.tsv', ['3', '2026-06-25', 'Acme', 'Senior Data Scientist', 'Evaluated', '3.6/5', '❌',
+        '[3](reports/3-acme-2026-06-25.md)', 'n', `https://careers.acme.example/${link}`]);
+      runMerge(env);
+      const rows = trackerRows(env);
+      assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+      assert.match(rowNumbered(rows, 1), /3\.6\/5/, 'the row with this link took the new score');
+      assert.equal(reportCell(rowNumbered(rows, 2)), '[2](reports/2-acme-2026-06-02.md)', 'the row without a link keeps its report');
+    } finally { cleanup(env); }
+  });
+}
+
+ok('two roles linked to the same #openings list stay two rows', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Director of Platform Engineering | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#openings |',
+    ]);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-25', 'Acme', 'Senior Data Scientist', 'Evaluated', '3.6/5', '❌',
+      '[2](reports/2-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/#openings']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+    assert.equal(roleCell(rowNumbered(rows, 1)), 'Director of Platform Engineering', 'the Applied row keeps its role');
   } finally { cleanup(env); }
 });
 

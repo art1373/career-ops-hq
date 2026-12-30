@@ -54,7 +54,7 @@
 
 import fs from 'node:fs';
 import { isMainModule } from '../lib/is-main-module.mjs';
-import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount } from '../lib/jd-parse.mjs';
+import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount, floorWordCount } from '../lib/jd-parse.mjs';
 import { pageClosureEvidence, inspectPage, sameDocument } from '../lib/jd-page-fetch.mjs';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
@@ -77,10 +77,11 @@ export async function fromKnownApi(url, fetchJd) {
   try {
     fetchJd ??= (await import('../browser-extract.mjs')).fetchJdViaKnownApi;
     const result = await fetchJd(url, 20_000, 15_000);
-    if (!result?.text) return null;
     // A delisted/closed posting is not a JD to rescue: report closure so the chain
     // stops and the runner skips the offer instead of scoring other text from the page.
-    if (result.closed) return { closed: true, evidence: result.evidence };
+    // Checked before the text: closedPosting() carries none.
+    if (result?.closed) return { closed: true, evidence: result.evidence };
+    if (!result?.text) return null;
     // compactText marks a cut with one trailing ellipsis past the cap. That text
     // is not the whole posting, and accepting it would beat the page's own full
     // JSON-LD description with a partial one, so it is a miss.
@@ -109,7 +110,7 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     try { candidate = await run(); } catch { continue; }
     if (!candidate) continue;
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
-    const w = wordCount(candidate.text);
+    const w = floorWordCount(candidate);
     if (w < minWords) { thinFound ??= candidate; continue; }
     // Never replace a page that already had more JD than the rescue found.
     if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
@@ -240,7 +241,8 @@ Options:
         try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
         throw err;
       }
-      process.stdout.write(`${wordCount(text)}\tlocation\n`);
+      // The count is the page's own: the line added above must not lift it over a floor.
+      process.stdout.write(`${wordCount(kept)}\tlocation\n`);
       return;
     }
   }
@@ -249,13 +251,13 @@ Options:
     // A rescue that yields another thin page is not a rescue. Reporting it as
     // one would put the worker back in exactly the position this module exists
     // to avoid, so it is a failure and the caller routes the offer to Playwright.
-    if (notBetter) process.stdout.write(`${wordCount(notBetter.text)}\t${notBetter.method}:not-better\n`);
-    else if (thinFound) process.stdout.write(`${wordCount(thinFound.text)}\t${thinFound.method}:thin\n`);
+    if (notBetter) process.stdout.write(`${floorWordCount(notBetter)}\t${notBetter.method}:not-better\n`);
+    else if (thinFound) process.stdout.write(`${floorWordCount(thinFound)}\t${thinFound.method}:thin\n`);
     else process.stdout.write('0\tnone\n');
     process.exit(1);
   }
 
-  const words = wordCount(found.text);
+  const words = floorWordCount(found);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
   const tmp = `${outFile}.rescue-${process.pid}`;
